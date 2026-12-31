@@ -164,8 +164,8 @@ const SHIPPING_FIELDS = [
   { key:"area", label:"المنطقة", required:false, synonyms:["المنطقة","منطقة","الحي","المركز","area","district","zone","shipping address2"] },
   { key:"cod", label:"مبلغ التحصيل", required:true, synonyms:["مبلغ التحصيل","التحصيل","المبلغ المطلوب","قيمة الشحنة","cod","cash on delivery","amount to collect","collect amount","total amount","amount"] },
   { key:"shipCost", label:"تكلفة الشحن", required:false, synonyms:["تكلفة الشحن","مصاريف الشحن","رسوم الشحن","سعر الشحن","shipping cost","shipping fee","delivery fee","shipping"] },
-  { key:"phone1", label:"موبايل 1", required:true, synonyms:["موبايل 1","الموبايل","موبايل","رقم الهاتف","الهاتف","رقم الجوال","الجوال","رقم الموبايل","phone 1","phone","mobile","telephone","recipient phone","customer phone","shipping phone","billing phone"] },
-  { key:"phone2", label:"موبايل 2 / بديل", required:false, synonyms:["موبايل 2","موبايل بديل","هاتف بديل","رقم بديل","phone 2","alt phone","alternative phone","second phone","other phone"] },
+  { key:"phone1", label:"موبايل 1", required:true, synonyms:["موبايل 1","الموبايل","موبايل","رقم الهاتف","الهاتف","رقم الجوال","الجوال","رقم الموبايل","phone 1","phone1","mobile 1","mobile1","phone","mobile","telephone","recipient phone","customer phone","shipping phone","billing phone"] },
+  { key:"phone2", label:"موبايل 2 / بديل", required:false, synonyms:["موبايل 2","موبايل بديل","هاتف بديل","رقم بديل","رقم هاتف بديل","موبايل آخر","هاتف آخر","رقم آخر","phone 2","phone2","mobile 2","mobile2","alt phone","alt mobile","alternative phone","alternative mobile","second phone","second mobile","other phone","other mobile","recipient phone 2","customer phone 2"] },
   { key:"product", label:"اسم المنتج", required:false, synonyms:["اسم المنتج","المنتج","product name","product","item name","item"] },
   { key:"statusDate", label:"آخر تغيير بالحالة", required:false, synonyms:["اخر تغيير بالحالة","آخر تغيير بالحالة","تاريخ آخر تحديث","آخر تحديث","تاريخ التسليم","last status change","status date","updated at","delivery date","last update"] },
 ];
@@ -391,8 +391,12 @@ function buildOrders(sheet, mapping){
   return out;
 }
 function cleanModel(product){
-  const first = String(product).split("|")[0] || "";
-  return first.trim().replace(/\s+/g," ") || UNKNOWN_MODEL;
+  const parts = [];
+  for (const line of String(product).split(/\r?\n/)){
+    const part = (line.split("|")[0] || "").trim().replace(/\s+/g," ");
+    if (part && !parts.includes(part)) parts.push(part);
+  }
+  return parts.join(" + ") || UNKNOWN_MODEL;
 }
 function matchModels(shipments, orders){
   const byPhone = new Map();
@@ -410,17 +414,29 @@ function matchModels(shipments, orders){
       if (!key) continue;
       for (const o of byPhone.get(key) || []) candidates.add(o);
     }
-    let best = null, bestDiff = Infinity;
+    /* «ويبسايت» = موبايل الشحنة (الأساسي أو البديل) موجود في شيت الأوردرات
+       (الأساسي أو البديل) بأي تاريخ. نافذة التاريخ للموديل بس. */
+    const matchedOrder = candidates.size > 0;
+    let best = null, bestRank = null;
     for (const o of candidates){
+      if (!o.product.trim()) continue;
+      let rank;
       if (s.created && o.date){
-        const diff = s.created.getTime() - o.date.getTime();
-        if (diff < -1 * DAY_MS || diff > 30 * DAY_MS) continue;
-        if (Math.abs(diff) < bestDiff){ bestDiff = Math.abs(diff); best = o; }
-      } else if (!best) best = o;
+        const deltaDays = Math.floor((s.created.getTime() - o.date.getTime()) / DAY_MS);
+        if (deltaDays < -1 || deltaDays > 30) continue;
+        rank = [Math.abs(deltaDays), deltaDays, cleanModel(o.product)];
+      } else {
+        rank = [Infinity, Infinity, cleanModel(o.product)];
+      }
+      if (!bestRank || rank[0] < bestRank[0] ||
+          (rank[0] === bestRank[0] && (rank[1] < bestRank[1] ||
+           (rank[1] === bestRank[1] && rank[2] < bestRank[2])))){
+        bestRank = rank; best = o;
+      }
     }
-    if (best) return Object.assign({}, s, { matchedOrder:true, model:cleanModel(best.product), modelSource:"order" });
-    if (s.product.trim()) return Object.assign({}, s, { matchedOrder:false, model:cleanModel(s.product), modelSource:"shipment" });
-    return Object.assign({}, s, { matchedOrder:false, model:UNKNOWN_MODEL, modelSource:null });
+    if (best) return Object.assign({}, s, { matchedOrder, model:cleanModel(best.product), modelSource:"order" });
+    if (s.product.trim()) return Object.assign({}, s, { matchedOrder, model:cleanModel(s.product), modelSource:"shipment" });
+    return Object.assign({}, s, { matchedOrder, model:UNKNOWN_MODEL, modelSource:null });
   });
 }
 
@@ -961,7 +977,7 @@ function splitTab(){
   const outside = buckets.find(b => b.key === "بره الويبسايت");
   const outsideDecided = list.filter(s => !s.matchedOrder && (s.cls === "delivered" || s.cls === "returned"));
   let html = sectionTitle("ويبسايت / بره الويبسايت",
-    "الشحنة «ويبسايت» لو موبايلها طابق أوردر في شيت الويبسايت (آخر 9 أرقام، أقرب أوردر من 30 يوم قبل الشحنة ليوم بعدها)، وغير كده «بره الويبسايت» (رسايل أو أي مصدر تاني).") +
+    "الشحنة «ويبسايت» لو موبايلها الأساسي أو البديل طابق موبايل أوردر في شيت الويبسايت (آخر 9 أرقام، شامل البديل في الشيتين)، وغير كده «بره الويبسايت» (رسايل أو أي مصدر تاني).") +
     '<div class="grid buckets">' +
     (website ? bucketRow(website) : "") + (outside ? bucketRow(outside) : "") + '</div>' +
     '<button type="button" class="btn-ghost mt4" data-action="toggle-outside" aria-expanded="' + state.showOutside + '">' +
